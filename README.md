@@ -21,3 +21,8 @@ Interactive Java practice for **INT100 Introductory Programming** and **INT201 O
 - To update the site, replace `index.html` with a new version and commit.
 
 Prepared by Dr. Mohammad Al Nawayseh.
+
+## Running code
+
+Students can compile and run Java directly in the page (Write the code, Lab walkthroughs, Lab exam practice and the Java playground). Java runs in the browser with [CheerpJ](https://cheerpj.com) (community licence for educational use). `tools.jar` provides the javac compiler and `jtrunner.jar` (source: `JTRunner.java`) compiles and runs each program in one Java session.
+

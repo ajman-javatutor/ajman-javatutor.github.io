@@ -101,6 +101,12 @@ main{padding:28px clamp(16px,3vw,40px) 60px;min-width:0}
 .kv{display:flex;justify-content:space-between;gap:10px;padding:1px 4px;border-radius:4px}
 .kv.ch{background:var(--run-soft);outline:1px solid var(--run)}
 .ref{color:var(--accent);font-weight:600}
+.runbox{display:flex;flex-direction:column;gap:8px;border-top:1px dashed var(--line);padding-top:12px;margin-top:4px}
+.runout{border-radius:8px;overflow:hidden;border:1px solid var(--line)}
+.runout .runhead{font-family:var(--mono);font-size:.78em;font-weight:600;padding:5px 12px;background:var(--good-soft);color:var(--good)}
+.runout.bad .runhead{background:var(--bad-soft);color:var(--bad)}
+.runout pre{margin:0;background:var(--code-bg);color:#e6edf3;font-family:var(--mono);font-size:.85em;padding:10px 14px;white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto}
+.pg-code{min-height:340px}
 .console{background:var(--code-bg);color:#a5e38a;font-family:var(--mono);font-size:.85em;padding:10px 14px;border-radius:8px;min-height:44px;white-space:pre-wrap}
 .console::before{content:"Console";display:block;color:#56637a;font-size:.8em;margin-bottom:2px}
 .lab-wrap{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:16px;align-items:start}
@@ -1275,6 +1281,114 @@ function exceptionsLab(el){
   });
   render();
 }
+
+/* ---------- run Java in the browser (CheerpJ runtime + the javac compiler) ---------- */
+const JR = (() => {
+  const LOADER = "https://cjrtnc.leaningtech.com/5.0/loader.js";
+  const DIR = "/files/";          // the program's working folder: relative file names land here
+  let ready = null, busy = Promise.resolve(), R = null;
+  const SITE = "ajman-javatutor.github.io";
+  function available() { return location.protocol === "https:" && location.hostname === SITE; }
+  const root = () => "/app" + location.pathname.replace(/[^/]*$/, "");
+  const enc = new TextEncoder();
+  const put = (path, text) => cheerpjAddStringFile(path, enc.encode(text));
+  function loadScript() {
+    return new Promise((res, rej) => {
+      if (window.cheerpjInit) return res();
+      const s = document.createElement("script"); s.src = LOADER; s.onload = res;
+      s.onerror = () => rej(new Error("Could not load Java. Check your internet connection and try again."));
+      document.head.appendChild(s);
+    });
+  }
+  /* One Java session for the whole visit: JTRunner (jtrunner.jar) compiles with javac from tools.jar
+     and runs each program in a fresh class loader, so nothing piles up between runs. */
+  function ensure() {
+    if (!ready) ready = (async () => {
+      await loadScript();
+      if (!document.getElementById("console")) { const c = document.createElement("pre"); c.id = "console"; c.setAttribute("aria-hidden", "true");
+        c.style.cssText = "position:absolute;left:-9999px;top:0;width:10px;height:10px;overflow:hidden"; document.body.appendChild(c); }
+      await cheerpjInit({ status: "none" });
+      const lib = await cheerpjRunLibrary(root() + "tools.jar:" + root() + "jtrunner.jar");
+      R = await lib.JTRunner;
+    })().catch(e => { ready = null; throw e; });
+    return ready;
+  }
+  const noComments = s => s.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, " ")).replace(/\/\/.*$/mg, m => " ".repeat(m.length))
+    .replace(/"(?:[^"\\\n]|\\.)*"/g, m => '"' + " ".repeat(m.length - 2) + '"');
+  /* Work out a file name for each source and keep only one public class per file.
+     Other top-level "public" keywords become spaces, so line and column numbers stay the same. */
+  function prepare(src) {
+    const plain = noComments(src);
+    const classes = [...plain.matchAll(/\b(public\s+)?(?:(?:abstract|final|static)\s+)*(class|interface|enum)\s+([A-Za-z_$][\w$]*)/g)];
+    if (!classes.length) return null;
+    const mainAt = plain.search(/\bstatic\s+void\s+main\s*\(/);
+    let main = null;
+    if (mainAt >= 0) for (const c of classes) if (c.index < mainAt && c[2] === "class") main = c[3];
+    const file = main || (classes.find(c => c[1]) || classes[0])[3];
+    let out = src;
+    for (const c of classes) if (c[1] && c[3] !== file) out = out.slice(0, c.index) + " ".repeat(c[1].length) + out.slice(c.index + c[1].length);
+    return { file, main, code: out };
+  }
+  /* sources: array of Java source texts. Returns {stage: "compile"|"run"|"nomain"|"error", text, files} */
+  function run({ sources, stdin = "", files = {}, outFiles = [], onStatus = () => {} }) {
+    const job = busy.then(async () => {
+      if (!available()) return { stage: "error", text: `Running code works on the published site, https://${SITE}/` };
+      const preps = sources.filter(s => s && s.trim()).map(prepare);
+      if (!preps.length || preps.includes(null)) return { stage: "error", text: "Java code must be inside a class, for example:\n\npublic class Main {\n    public static void main(String[] args) {\n        System.out.println(\"Hello\");\n    }\n}" };
+      const seen = new Set();
+      for (const p of preps) { if (seen.has(p.file)) return { stage: "error", text: `The class ${p.file} is written twice.` }; seen.add(p.file); }
+      onStatus(R ? "Compiling…" : "Starting Java… The first run of a visit takes a little while; later runs are quicker.");
+      await ensure();
+      onStatus("Compiling…");
+      for (const p of preps) put(`/str/${p.file}.java`, p.code);
+      const res = String(await R.compile(preps.map(p => `/str/${p.file}.java`).join("\n")));
+      const nl = res.indexOf("\n"), rc = +res.slice(0, nl), msgs = res.slice(nl + 1);
+      if (rc !== 0) return { stage: "compile", text: msgs.replace(/\/str\//g, "").replace(/^Note: .*\n?/mg, "").trim() || "The code did not compile." };
+      const main = (preps.find(p => p.main) || {}).main;
+      if (!main) return { stage: "nomain", text: "Compiled with no errors.\nThere is no main method, so there is nothing to run. Add a main method (or a test class that has one) to see output." };
+      onStatus("Running…");
+      put("/str/jtstdin.txt", stdin && !stdin.endsWith("\n") ? stdin + "\n" : stdin);
+      for (const [f, c] of Object.entries(files)) put("/str/jtin_" + f, c);
+      const slow = setTimeout(() => onStatus("Still running… If it never finishes, the program may be stuck in an infinite loop. Reload the page to stop it (your code is saved)."), 10000);
+      let out = String(await R.run(main, "/str/jtstdin.txt", Object.keys(files).join("\n"), outFiles.join("\n"))).replace(/\r/g, "").replace(/\(Unknown Source\)/g, "");
+      clearTimeout(slow);
+      if (/NoSuchElementException/.test(out)) out += "\n\nNote: the program tried to read more input than the Keyboard input box contains. Add the missing values and run again.";
+      const got = {};
+      for (const f of outFiles) { try { const b = await cjFileBlob(DIR + f); got[f] = b ? await b.text() : null; } catch (_) { got[f] = null; } }
+      return { stage: "run", text: out, files: got };
+    });
+    busy = job.catch(() => {});
+    return job.catch(e => ({ stage: "error", text: /memory/i.test(e.message || "") ? "The browser ran out of memory for Java. Reload the page to continue (your code is saved)." : (e.message || String(e)) }));
+  }
+  function show(r) {
+    const head = { compile: "Compiler errors", run: "Output", nomain: "Compiled", error: "Could not run" }[r.stage];
+    const bad = r.stage === "compile" || r.stage === "error" || (r.stage === "run" && /Exception in thread/.test(r.text));
+    let html = `<div class="runout ${bad ? "bad" : "good"}"><div class="runhead">${head}</div><pre>${esc(r.text || "(no output)")}</pre></div>`;
+    for (const [f, c] of Object.entries(r.files || {})) html += `<div class="runout ${c == null ? "bad" : "good"}"><div class="runhead">File ${esc(f)}</div><pre>${esc(c == null ? "(the program did not create this file)" : c || "(empty file)")}</pre></div>`;
+    return html;
+  }
+  /* A Run panel: keyboard input box, Run button and output. */
+  function panel(el, { getSources, stdin = "", files = {}, outFiles = [], note = "", onResult }) {
+    const id = "jr" + Math.random().toString(36).slice(2, 8);
+    el.innerHTML = `<div class="runbox">
+      <label class="f" for="${id}">Keyboard input <span class="muted">(what you would type while the program runs: values separated by spaces or new lines)</span>
+        <textarea id="${id}" class="answer" rows="2" spellcheck="false">${esc(stdin)}</textarea></label>
+      ${Object.keys(files).length ? `<p class="muted" style="margin:0">Input file${Object.keys(files).length > 1 ? "s" : ""} provided: ${Object.keys(files).map(f => `<code>${esc(f)}</code>`).join(", ")}</p>` : ""}
+      <div class="controls"><button type="button" class="btn primary" data-run>▶ Run</button><span class="muted" data-st aria-live="polite">${note || "Compiles and runs your code with Java, right here in the browser."}</span></div>
+      <div data-out></div></div>`;
+    const btn = el.querySelector("[data-run]"), st = el.querySelector("[data-st]"), out = el.querySelector("[data-out]"), inp = el.querySelector("textarea");
+    btn.addEventListener("click", async () => {
+      btn.disabled = true; out.innerHTML = "";
+      const r = await run({ sources: getSources(), stdin: inp.value, files, outFiles, onStatus: s => st.textContent = s });
+      btn.disabled = false;
+      st.textContent = { run: "Finished.", compile: "Fix the first error, then run again.", nomain: "", error: "" }[r.stage];
+      out.innerHTML = show(r);
+      if (onResult) onResult(r);
+    });
+    return { input: inp };
+  }
+  return { run, panel, show, available, prepare };
+})();
 
 /* INT201 question bank. Sources: First Test, Midterm, Final Exam (2025-2) and Lab Sheets 1-12. */
 const BANK = {
@@ -8659,8 +8773,10 @@ function mkWrite(el,w,ctx){
     <div class="prompt">${w.prompt}</div>
     <label class="f" for="${id}">Your code<textarea id="${id}" class="answer code-in" rows="18" spellcheck="false"></textarea></label>
     <div class="controls"><button type="button" class="btn primary" data-a="check">Check against the marking scheme</button><button type="button" class="btn" data-a="model">Show the model answer</button><button type="button" class="btn" data-a="reset">Reset to the starter code</button></div>
-    <div class="fb"></div><div class="model"></div>`;
+    <div class="fb"></div><div class="model"></div><div class="runslot"></div>`;
   const ta=el.querySelector("textarea"); ta.value=progress.drafts[ctx.key]??w.starter;
+  JR.panel(el.querySelector(".runslot"),{ getSources:()=>[ta.value, w.support||""], stdin:w.stdin||"",
+    note: w.support?"Runs your code together with the classes the question gives you.":"" });
   ta.addEventListener("keydown",e=>{ if(e.key==="Tab"&&!e.shiftKey){ e.preventDefault(); const s=ta.selectionStart; ta.setRangeText("    ",s,ta.selectionEnd,"end"); } });
   ta.addEventListener("input",()=>{ progress.drafts[ctx.key]=ta.value; store.set(progress); });
   el.addEventListener("click",e=>{ const a=e.target.closest("[data-a]")?.dataset.a; if(!a) return;
@@ -8668,7 +8784,7 @@ function mkWrite(el,w,ctx){
       const code=ta.value.replace(/\/\*[\s\S]*?\*\//g,"").replace(/\/\/.*$/mg,"");
       let got=0; const rows=w.rubric.map(([label,m,pos,neg])=>{ const ok=pos.every(r=>r.test(code))&&!(neg||[]).some(r=>r.test(code)); if(ok) got+=m; return `<li class="${ok?"okli":"badli"}"><span>${ok?"✓":"✗"} ${esc(label)}</span><span class="counter">${ok?m:0} / ${m}</span></li>`; });
       el.querySelector(".fb").innerHTML=`<div class="why"><div class="scoreline"><b>${got} / ${w.marks}</b> estimated from the marking scheme</div><ul class="rubric">${rows.join("")}</ul>
-        <p class="muted">This check looks for the parts the marking scheme awards marks for. It does not compile or run your code, so also compare your answer with the model answer.</p></div>`;
+        <p class="muted">This check looks for the parts the marking scheme awards marks for. It does not test whether the code works, so also press Run below and compare your answer with the model answer.</p></div>`;
       record(ctx.key, got===w.marks);
     }
     if(a==="model"){ el.querySelector(".model").innerHTML=`<h4 style="margin:6px 0">Model answer</h4>${codeBlock(w.model)}`; }
@@ -8854,7 +8970,7 @@ function labsPage(){
   progress.labSteps=progress.labSteps||{}; progress.walkDone=progress.walkDone||{}; progress.drafts=progress.drafts||{};
   const LW=LABWALK.filter(l=>UNIT_BY_ID[l.unit].course===currentCourse);
   if(!LW.some(l=>l.lab===labSel)) labSel=LW[0].lab;
-  let runIdx=0, pasted="", cmp=null, showCompare=false;
+  let runIdx=0, pasted="", cmp=null, showCompare=false, runRes=null;
   function render(){
     const L=LW.find(l=>l.lab===labSel), key="walk:"+L.lab;
     const code=progress.drafts[key]??walkStarter(L);
@@ -8880,7 +8996,7 @@ function labsPage(){
               <div class="stack" style="gap:8px">
                 <h4 class="sm">Checklist</h4>
                 <ul class="checklist" id="wk-check">${ck.res.map(r=>`<li class="${r.ok?"ok":""}"><span class="ckbox" aria-hidden="true">${r.ok?"✓":""}</span>${esc(r.label)}</li>`).join("")}</ul>
-                <p class="muted" style="font-size:.82em;margin:0">The checklist looks for the parts a correct answer needs. It does not compile your code, so test it in your IDE too.</p>
+                <p class="muted" style="font-size:.82em;margin:0">The checklist looks for the parts a correct answer needs. To check that the code really works, run it in step 2.</p>
                 <div class="controls"><button type="button" class="btn" data-a="skeleton">Start from the skeleton</button><button type="button" class="btn" data-a="reset">Clear my code</button></div>
               </div>
             </div>
@@ -8892,12 +9008,15 @@ function labsPage(){
             <div class="testgrid">
               <div class="stack" style="gap:6px">
                 ${run.input?`<h4 class="sm">Type this input when your program runs</h4><div class="console in">${esc(run.input)}</div>`:`<h4 class="sm">No keyboard input needed</h4>`}
-                ${files.map(([f,c])=>`<h4 class="sm">Create ${esc(f)} in your project folder with</h4><div class="console in file">${esc(c)}</div>`).join("")}
+                ${files.map(([f,c])=>`<h4 class="sm">${esc(f)} contains <span class="muted">(created for you when you press Run; in your IDE, put it in the project folder)</span></h4><div class="console in file">${esc(c)}</div>`).join("")}
+                <div class="controls"><button type="button" class="btn primary" data-a="runcode">▶ Run my code with this test</button></div>
+                <span class="muted" id="wk-st" aria-live="polite">Compiles and runs your code from step 1 in the browser, types the input for you, then checks the output.</span>
               </div>
-              <label class="f" for="wk-out">Paste what your program printed${(L.outFiles||[]).length?`, then the contents of ${L.outFiles.join(", ")} under a line --- ${L.outFiles[0]} ---`:""}
+              <label class="f" for="wk-out">Your program's output <span class="muted">(filled in when you press Run, or paste it from your IDE)</span>${(L.outFiles||[]).length?`, then the contents of ${L.outFiles.join(", ")} under a line --- ${L.outFiles[0]} ---`:""}
                 <textarea id="wk-out" class="answer" rows="7" spellcheck="false">${esc(pasted)}</textarea></label>
             </div>
-            <div class="controls"><button type="button" class="btn primary" data-a="checkout">Check my output</button></div>
+            <div class="controls"><button type="button" class="btn" data-a="checkout">Check this output</button></div>
+            ${runRes&&runRes.stage!=="run"?JR.show(runRes):""}
             <div id="wk-res">${cmp?outputVerdict(cmp,run):""}</div>
           </div>
 
@@ -8919,8 +9038,9 @@ function labsPage(){
   }
   main.onclick=e=>{ const b=e.target.closest("button"); if(!b) return;
     const L=LW.find(l=>l.lab===labSel), tot=L.hints.length+3, key="walk:"+L.lab;
-    if(b.dataset.lab){ labSel=+b.dataset.lab; runIdx=0; pasted=""; cmp=null; showCompare=false; render(); window.scrollTo(0,0); return; }
-    if(b.dataset.run!==undefined){ runIdx=+b.dataset.run; pasted=""; cmp=null; }
+    if(b.dataset.lab){ labSel=+b.dataset.lab; runIdx=0; pasted=""; cmp=null; runRes=null; showCompare=false; render(); window.scrollTo(0,0); return; }
+    if(b.dataset.run!==undefined){ runIdx=+b.dataset.run; pasted=""; cmp=null; runRes=null; }
+    if(b.dataset.a==="runcode"){ runMine(L,b); return; }
     if(b.dataset.a==="next") progress.labSteps[labSel]=Math.min(tot,(progress.labSteps[labSel]||0)+1);
     if(b.dataset.a==="all") progress.labSteps[labSel]=tot;
     if(b.dataset.a==="hide"){ progress.labSteps[labSel]=0; showCompare=false; }
@@ -8930,10 +9050,23 @@ function labsPage(){
     if(b.dataset.a==="checkout"){ const runs=GEN.lab[L.lab]; cmp=compareOutput(L,runs[Math.min(runIdx,runs.length-1)],pasted);
       if(cmp.state==="exact"||cmp.state==="values"){ progress.walkDone[L.lab]=true; } }
     store.set(progress); render(); };
+  async function runMine(L,btn){
+    const key="walk:"+L.lab, runs=GEN.lab[L.lab], run=runs[Math.min(runIdx,runs.length-1)];
+    const code=progress.drafts[key]??walkStarter(L), st=document.getElementById("wk-st");
+    btn.disabled=true;
+    const r=await JR.run({sources:[code], stdin:run.input||"", files:run.files||{}, outFiles:L.outFiles||[], onStatus:t=>{ if(st) st.textContent=t; }});
+    runRes=r;
+    if(r.stage==="run"){
+      pasted=r.text.replace(/\s+$/,"")+Object.entries(r.files||{}).map(([f,c])=>`\n--- ${f} ---\n${c==null?"":c.replace(/\s+$/,"")}`).join("");
+      cmp=compareOutput(L,run,pasted); if(cmp.state==="exact"||cmp.state==="values") progress.walkDone[L.lab]=true;
+    } else { pasted=""; cmp=null; }
+    store.set(progress); render();
+    document.getElementById("wk-out")?.scrollIntoView({block:"center",behavior:"smooth"});
+  }
   render();
 }
 function outputVerdict(c,run){
-  if(c.state==="empty") return `<div class="verdict err"><span>Paste the output from your IDE's console first.</span></div>`;
+  if(c.state==="empty") return `<div class="verdict err"><span>Press Run, or paste the output from your IDE's console, first.</span></div>`;
   const exp=`<details><summary>Expected output</summary><div class="console">${esc(run.output)}</div></details>`;
   if(c.state==="exact") return `<div class="verdict ok"><span class="stage">Correct</span><span>Your output matches the expected output exactly.</span></div>`;
   if(c.state==="values") return `<div class="verdict ok"><span class="stage">Correct results</span><span>All the expected values appear in your output. Only the wording or spacing differs, which is fine unless the exercise asks for an exact format.</span>${exp}</div>`;
@@ -8965,8 +9098,10 @@ function startLabExam(id, mins){
       <div class="meta"><span class="pill">Question ${q.n}</span><span class="pill">${q.marks} marks</span><span class="clo">${q.clo}</span></div>
       <h3>${esc(q.title)}</h3><div class="prompt">${q.prompt}</div>
       <label class="f" for="le-${P.id}-${q.n}">Your code<textarea id="le-${P.id}-${q.n}" class="answer code-in" rows="16" spellcheck="false" data-key="${key}">${esc(progress.drafts[key]??q.starter)}</textarea></label>
-      <div class="fb"></div><div class="model"></div></div>`; }).join("")}</div>`;
-  main.querySelectorAll("textarea").forEach(ta=>{
+      <div class="runslot" data-runq="${q.n}"></div><div class="fb"></div><div class="model"></div></div>`; }).join("")}</div>`;
+  P.qs.forEach(q=>{ const card=main.querySelector(`[data-q="${q.n}"]`), ta=card.querySelector("textarea.code-in"); const first=P.qs[0]; JR.panel(card.querySelector(".runslot"),{getSources:()=>[ta.value, q.support&&q!==first?main.querySelector(`[data-q="${first.n}"] textarea.code-in`).value:""], stdin:q.stdin||"",
+    note:q.support&&q!==first?`Runs this answer together with your Question ${first.n} class.`:""}); });
+  main.querySelectorAll("textarea.code-in").forEach(ta=>{
     ta.addEventListener("keydown",e=>{ if(e.key==="Tab"&&!e.shiftKey){ e.preventDefault(); ta.setRangeText("    ",ta.selectionStart,ta.selectionEnd,"end"); } });
     ta.addEventListener("input",()=>{ progress.drafts[ta.dataset.key]=ta.value; store.set(progress); });
   });
@@ -8978,7 +9113,7 @@ function startLabExam(id, mins){
     if(done) return; done=true; clearInterval(st.timer);
     let total=0;
     P.qs.forEach(q=>{
-      const card=main.querySelector(`[data-q="${q.n}"]`), ta=card.querySelector("textarea");
+      const card=main.querySelector(`[data-q="${q.n}"]`), ta=card.querySelector("textarea.code-in");
       const code=ta.value.replace(/\/\*[\s\S]*?\*\//g,"").replace(/\/\/.*$/mg,"");
       let got=0; const rows=q.rubric.map(([label,m,pos,neg])=>{ const ok=pos.every(r=>r.test(code))&&!(neg||[]).some(r=>r.test(code)); if(ok) got+=m; return `<li class="${ok?"okli":"badli"}"><span>${ok?"✓":"✗"} ${esc(label)}</span><span class="counter">${ok?m:0} / ${m}</span></li>`; });
       total+=got; ta.readOnly=true;
@@ -8987,7 +9122,7 @@ function startLabExam(id, mins){
     });
     document.getElementById("le-summary").innerHTML=`<div class="card stack result">${auto?'<p class="pill bad" style="align-self:flex-start">Time is up. The paper was submitted automatically.</p>':""}
       <div class="controls" style="justify-content:space-between"><div><span class="bignum">${total} / ${PT}</span> <span class="muted">estimated</span></div><button type="button" class="btn" id="le-new">Choose another paper</button></div>
-      <p class="muted">The estimate looks for the parts each marking scheme awards marks for. It does not compile your code. Compare each answer with the model answer below it, and run your code in your IDE to be sure it works.</p></div>`;
+      <p class="muted">The estimate looks for the parts each marking scheme awards marks for. It does not run your code, so use the Run button under each answer to test it, and compare each answer with the model answer below it.</p></div>`;
     document.getElementById("le-new").addEventListener("click",labExamPage);
     document.getElementById("le-submit").disabled=true; document.getElementById("leclock").textContent="Submitted";
     window.scrollTo(0,0);
@@ -8996,6 +9131,164 @@ function startLabExam(id, mins){
     if(!armed){ armed=true; e.target.textContent="Click again to submit"; setTimeout(()=>{ armed=false; if(!done) e.target.textContent="Submit the paper"; },3000); return; }
     submit(false); });
   document.getElementById("le-quit").addEventListener("click",labExamPage);
+}
+
+/* ---------- Java playground ---------- */
+const PG_EXAMPLES={
+  int100:[
+    ["Hello and keyboard input",`import java.util.Scanner;
+
+public class Main {
+    public static void main(String[] args) {
+        Scanner console = new Scanner(System.in);
+        System.out.print("Enter your name: ");
+        String name = console.next();
+        System.out.print("Enter two integers: ");
+        int a = console.nextInt();
+        int b = console.nextInt();
+        System.out.println("Hello, " + name + "!");
+        System.out.println(a + " + " + b + " = " + (a + b));
+        System.out.printf("Average: %.2f%n", (a + b) / 2.0);
+    }
+}`,"Sara 7 4"],
+    ["Loop: sum of digits",`public class Main {
+    public static void main(String[] args) {
+        int num = 951372, sum = 0;
+        while (num > 0) {
+            sum = sum + num % 10;
+            num = num / 10;
+        }
+        System.out.println("Sum of digits = " + sum);
+    }
+}`,""],
+    ["Method and array",`public class Main {
+    public static int largest(int[] list) {
+        int max = list[0];
+        for (int i = 1; i < list.length; i++)
+            if (list[i] > max) max = list[i];
+        return max;
+    }
+    public static void main(String[] args) {
+        int[] marks = {70, 85, 90, 60, 75};
+        System.out.println("Largest: " + largest(marks));
+    }
+}`,""],
+    ["Write and read a file",`import java.io.*;
+import java.util.*;
+
+public class Main {
+    public static void main(String[] args) throws FileNotFoundException {
+        PrintWriter outFile = new PrintWriter("numbers.txt");
+        for (int i = 1; i <= 5; i++)
+            outFile.println(i * i);
+        outFile.close();
+
+        Scanner inFile = new Scanner(new FileReader("numbers.txt"));
+        int sum = 0;
+        while (inFile.hasNext())
+            sum += inFile.nextInt();
+        inFile.close();
+        System.out.println("Sum of squares: " + sum);
+    }
+}`,""]],
+  int201:[
+    ["Class and objects",`public class Main {
+    public static void main(String[] args) {
+        Student a = new Student("Ali", 3.2);
+        Student b = new Student("Sara", 3.8);
+        System.out.println(a);
+        System.out.println(b);
+        System.out.println("Students created: " + Student.getCount());
+    }
+}
+
+class Student {
+    private static int count = 0;
+    private String name;
+    private double gpa;
+
+    public Student(String name, double gpa) {
+        this.name = name;
+        this.gpa = gpa;
+        count++;
+    }
+    public static int getCount() { return count; }
+    public String toString() { return name + " (GPA " + gpa + ")"; }
+}`,""],
+    ["Inheritance and polymorphism",`public class Main {
+    public static void main(String[] args) {
+        Shape[] shapes = { new Rectangle(2, 3), new Square(4), new Shape() };
+        for (Shape s : shapes)
+            System.out.println(s.name() + ": area " + s.area());
+    }
+}
+
+class Shape {
+    public double area() { return 0.0; }
+    public String name() { return "Shape"; }
+}
+
+class Rectangle extends Shape {
+    protected double w, h;
+    public Rectangle(double w, double h) { this.w = w; this.h = h; }
+    @Override public double area() { return w * h; }
+    @Override public String name() { return "Rectangle"; }
+}
+
+class Square extends Rectangle {
+    public Square(double side) { super(side, side); }
+    @Override public String name() { return "Square"; }
+}`,""],
+    ["Recursion",`public class Main {
+    static int factorial(int n) {
+        if (n <= 1) return 1;
+        return n * factorial(n - 1);
+    }
+    public static void main(String[] args) {
+        for (int i = 1; i <= 6; i++)
+            System.out.println(i + "! = " + factorial(i));
+    }
+}`,""],
+    ["Exception handling",`import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        Scanner in = new Scanner(System.in);
+        try {
+            System.out.print("Enter two integers: ");
+            int a = in.nextInt();
+            int b = in.nextInt();
+            System.out.println("a / b = " + (a / b));
+        } catch (InputMismatchException e) {
+            System.out.println("Please enter whole numbers only.");
+        } catch (ArithmeticException e) {
+            System.out.println("Cannot divide by zero: " + e.getMessage());
+        } finally {
+            System.out.println("Done.");
+        }
+    }
+}`,"10 0"]]
+};
+function playgroundPage(){
+  const ex=PG_EXAMPLES[currentCourse], key="pg:"+currentCourse;
+  progress.drafts=progress.drafts||{};
+  main.onclick=null;
+  main.innerHTML=`<div class="head"><div><h1>Java playground</h1><p class="sub">Write any Java program and run it here, with no installation. Your code is saved in this browser. Start from a blank class or one of the examples.</p></div></div>
+    <div class="card stack">
+      <div class="controls"><label class="f" for="pg-ex" style="flex-direction:row;align-items:center;gap:8px">Example<select id="pg-ex"><option value="">Choose an example…</option>${ex.map(([t],i)=>`<option value="${i}">${esc(t)}</option>`).join("")}</select></label>
+        <button type="button" class="btn" id="pg-blank">Blank class</button></div>
+      <label class="f" for="pg-code">Your code <span class="muted">(Tab inserts 4 spaces)</span><textarea id="pg-code" class="answer code-in pg-code" rows="20" spellcheck="false"></textarea></label>
+      <div id="pg-run"></div>
+      <p class="muted" style="font-size:.85em;margin:0">Java runs inside your browser (built with <a href="https://cheerpj.com" target="_blank" rel="noopener">CheerpJ</a>), so your code is not sent to a server. The first run of a visit takes a little while to start; after that, runs take a second or two. Files your program writes stay in this browser.</p>
+    </div>`;
+  const ta=document.getElementById("pg-code");
+  const blank=`public class Main {\n    public static void main(String[] args) {\n        System.out.println("Hello, Java!");\n    }\n}`;
+  ta.value=progress.drafts[key]??ex[0][1];
+  const P=JR.panel(document.getElementById("pg-run"),{getSources:()=>[ta.value], stdin:progress.drafts[key]===undefined?ex[0][2]:""});
+  ta.addEventListener("keydown",e=>{ if(e.key==="Tab"&&!e.shiftKey){ e.preventDefault(); ta.setRangeText("    ",ta.selectionStart,ta.selectionEnd,"end"); ta.dispatchEvent(new Event("input")); } });
+  ta.addEventListener("input",()=>{ progress.drafts[key]=ta.value; store.set(progress); });
+  document.getElementById("pg-ex").addEventListener("change",e=>{ const i=e.target.value; if(i==="") return; ta.value=ex[+i][1]; P.input.value=ex[+i][2]; progress.drafts[key]=ta.value; store.set(progress); e.target.value=""; });
+  document.getElementById("pg-blank").addEventListener("click",()=>{ ta.value=blank; P.input.value=""; progress.drafts[key]=ta.value; store.set(progress); ta.focus(); });
 }
 
 /* ---------- views ---------- */
@@ -9015,7 +9308,7 @@ function refreshNav(){
   document.getElementById("nav").innerHTML=`<a href="#${C.home}" class="${h===C.home?"on":""}"><span>Overview</span><span></span></a>`+
     courseUnits().map(u=>`<a href="#${u.id}" class="${h===u.id?"on":""}"><span>${u.title}</span><span class="dot ${unitStatus(u)}"></span></a>`).join("")+
     `<div class="navlabel">Study tools</div>`+
-    [["mistakes","Common mistakes"],["labs","Lab walkthroughs"],["labexam","Lab exam practice"],["exam","Mock exam"]].map(([id,name])=>{ const hh=toolHash(id); return `<a href="#${hh}" class="${h===hh?"on":""}"><span>${name}</span><span></span></a>`; }).join("");
+    [["playground","Java playground"],["mistakes","Common mistakes"],["labs","Lab walkthroughs"],["labexam","Lab exam practice"],["exam","Mock exam"]].map(([id,name])=>{ const hh=toolHash(id); return `<a href="#${hh}" class="${h===hh?"on":""}"><span>${name}</span><span></span></a>`; }).join("");
   const solved=courseUnits().reduce((n,u)=>n+unitSolved(u),0), tot=courseTotal(currentCourse);
   document.getElementById("progText").textContent=`${C.code}: ${solved} of ${tot} practice items solved`;
   document.getElementById("progBar").style.width=(100*solved/tot)+"%";
@@ -9035,7 +9328,7 @@ function home(){
     <div><b>Find the errors</b><span>Click the faulty lines, then see each fix (Midterm Part B style)</span></div>
     <div><b>Fill the blanks</b><span>Complete exam scaffolds such as Movie, ActionMovie and Cinema</span></div>
     <div><b>Arrange the code</b><span>Put shuffled lines in the right order</span></div>
-    <div><b>Write the code</b><span>Real exam questions, checked against their marking scheme</span></div>
+    <div><b>Write the code</b><span>Real exam questions, checked against their marking scheme, and run with Java right in the page</span></div>
   </div></div>
   <div class="units">${CU.map(u=>{ const s=unitStatus(u); const ok=unitSolved(u), tot=unitItems(u);
     return `<a class="card ucard" href="#${u.id}"><div class="row"><span class="clo">${u.clo}</span></div>
@@ -9264,7 +9557,7 @@ function route(){
   else if(h==="int100"||h.startsWith("int100-")){ course="int100"; page=h==="int100"?"home":h.slice(7); }
   currentCourse=course; try{ localStorage.setItem("jlcourse",course); }catch(_){}
   main.onclick=null; if(labExamState&&labExamState.timer) clearInterval(labExamState.timer);
-  if(u) unit(u,"Notes"); else if(page==="exam") examPage(); else if(page==="mistakes") mistakesPage(); else if(page==="labs") labsPage(); else if(page==="labexam") labExamPage(); else home();
+  if(u) unit(u,"Notes"); else if(page==="exam") examPage(); else if(page==="mistakes") mistakesPage(); else if(page==="labs") labsPage(); else if(page==="labexam") labExamPage(); else if(page==="playground") playgroundPage(); else home();
   refreshNav(); window.scrollTo(0,0);
 }
 window.addEventListener("hashchange",route);
