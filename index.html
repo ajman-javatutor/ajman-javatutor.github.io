@@ -4548,7 +4548,7 @@ for (int row = 0; row < matrix.length; row++) {
    why:"There are 3 rows of 4 columns. t[2][0] is 9 and t[0][3] is 8."}
  ],
  errors:[
-  {t:"Grades table", n:3, code:`public class GradesTable {
+  {t:"Grades table", n:4, code:`public class GradesTable {
     public static void main(String[] args) {
         int[][] grades = new int[3, 4];
         for (int row = 0; row < grades.length; row++)
@@ -4565,7 +4565,8 @@ for (int row = 0; row < matrix.length; row++) {
 }`, errs:[
    {m:"new int[3, 4]", why:"Compile error: each dimension gets its own brackets.", fix:"int[][] grades = new int[3][4];"},
    {m:"col < grades.length", why:"Logic error: this uses the number of rows (3) for the columns, so column 3 is never filled.", fix:"col < grades[row].length"},
-   {m:"int total = 0;", why:"Logic error: total is not reset for each row, so each printed row total includes the previous rows.", fix:"Declare int total = 0; inside the outer loop, before the inner loop."}]}
+   {m:"int total = 0;", why:"Logic error: total is not reset for each row, so each printed row total includes the previous rows.", fix:"Declare int total = 0; inside the outer loop, before the inner loop."},
+   {m:"grades[3][0]", why:"Run-time error: the rows are numbered 0 to 2, so grades[3] throws ArrayIndexOutOfBoundsException.", fix:"System.out.println(grades[2][0]);"}]}
  ],
  blanks:[
   {t:"Largest element in each column (slide 19)", code:`for (int col = 0; col < matrix[___].length; col++) {
