@@ -1286,40 +1286,10 @@ function exceptionsLab(el){
 const JR = (() => {
   const LOADER = "https://cjrtnc.leaningtech.com/5.0/loader.js";
   const DIR = "/files/";          // the program's working folder: relative file names land here
-  let ready = null, busy = Promise.resolve(), consoleEl = null;
-  const RUNNER = `import java.io.*;
-import java.lang.reflect.*;
-public class JTRunner {
-  public static void main(String[] a) throws Throwable {
-    int nIn = Integer.parseInt(a[2]);
-    for (int i = 3; i < a.length; i++) {
-      if (i < 3 + nIn) {
-        try (InputStream in = new FileInputStream("/str/jtin_" + a[i]); OutputStream out = new FileOutputStream("${DIR}" + a[i])) {
-          byte[] b = new byte[8192]; int n; while ((n = in.read(b)) > 0) out.write(b, 0, n);
-        }
-      } else new File("${DIR}" + a[i]).delete();
-    }
-    System.setIn(new FileInputStream(a[1]));
-    Method m = Class.forName(a[0]).getMethod("main", String[].class);
-    try {
-      m.invoke(null, (Object) new String[0]);
-    } catch (InvocationTargetException e) {
-      Throwable t = e.getCause();
-      System.out.flush();
-      System.out.println();
-      System.out.println("Exception in thread \\"main\\" " + t);
-      for (StackTraceElement s : t.getStackTrace()) {
-        String k = s.getClassName();
-        if (k.startsWith("java.") || k.startsWith("sun.") || k.startsWith("jdk.") || k.equals("JTRunner")) continue;
-        System.out.println("\\tat " + s);
-      }
-    }
-    System.out.flush();
-  }
-}`;
+  let ready = null, busy = Promise.resolve(), R = null;
   const SITE = "ajman-javatutor.github.io";
   function available() { return location.protocol === "https:" && location.hostname === SITE; }
-  const jar = () => "/app" + location.pathname.replace(/[^/]*$/, "") + "tools.jar";
+  const root = () => "/app" + location.pathname.replace(/[^/]*$/, "");
   const enc = new TextEncoder();
   const put = (path, text) => cheerpjAddStringFile(path, enc.encode(text));
   function loadScript() {
@@ -1330,20 +1300,19 @@ public class JTRunner {
       document.head.appendChild(s);
     });
   }
+  /* One Java session for the whole visit: JTRunner (jtrunner.jar) compiles with javac from tools.jar
+     and runs each program in a fresh class loader, so nothing piles up between runs. */
   function ensure() {
     if (!ready) ready = (async () => {
       await loadScript();
-      consoleEl = document.createElement("pre"); consoleEl.id = "console"; consoleEl.setAttribute("aria-hidden", "true");
-      consoleEl.style.cssText = "position:absolute;left:-9999px;top:0;width:10px;height:10px;overflow:hidden";
-      document.body.appendChild(consoleEl);
+      if (!document.getElementById("console")) { const c = document.createElement("pre"); c.id = "console"; c.setAttribute("aria-hidden", "true");
+        c.style.cssText = "position:absolute;left:-9999px;top:0;width:10px;height:10px;overflow:hidden"; document.body.appendChild(c); }
       await cheerpjInit({ status: "none" });
-      put("/str/JTRunner.java", RUNNER);
-      const rc = await cheerpjRunMain("com.sun.tools.javac.Main", jar(), "/str/JTRunner.java", "-d", DIR, "-nowarn");
-      if (rc !== 0) throw new Error("Java started, but the compiler did not. Reload the page and try again.");
+      const lib = await cheerpjRunLibrary(root() + "tools.jar:" + root() + "jtrunner.jar");
+      R = await lib.JTRunner;
     })().catch(e => { ready = null; throw e; });
     return ready;
   }
-  const text = () => (consoleEl.textContent || "").replace(/\r/g, "");
   const noComments = s => s.replace(/\/\*[\s\S]*?\*\//g, m => m.replace(/[^\n]/g, " ")).replace(/\/\/.*$/mg, m => " ".repeat(m.length))
     .replace(/"(?:[^"\\\n]|\\.)*"/g, m => '"' + " ".repeat(m.length - 2) + '"');
   /* Work out a file name for each source and keep only one public class per file.
@@ -1368,31 +1337,28 @@ public class JTRunner {
       if (!preps.length || preps.includes(null)) return { stage: "error", text: "Java code must be inside a class, for example:\n\npublic class Main {\n    public static void main(String[] args) {\n        System.out.println(\"Hello\");\n    }\n}" };
       const seen = new Set();
       for (const p of preps) { if (seen.has(p.file)) return { stage: "error", text: `The class ${p.file} is written twice.` }; seen.add(p.file); }
-      onStatus(ready ? "Compiling…" : "Starting Java… The first run takes a little while; later runs are quicker.");
+      onStatus(R ? "Compiling…" : "Starting Java… The first run of a visit takes a little while; later runs are quicker.");
       await ensure();
       onStatus("Compiling…");
       for (const p of preps) put(`/str/${p.file}.java`, p.code);
-      consoleEl.textContent = "";
-      const rc = await cheerpjRunMain("com.sun.tools.javac.Main", jar(), ...preps.map(p => `/str/${p.file}.java`), "-d", DIR, "-g", "-nowarn", "-encoding", "UTF-8");
-      if (rc !== 0) return { stage: "compile", text: text().replace(/\/str\//g, "").replace(/^Note: .*\n?/mg, "").trim() || "The code did not compile." };
+      const res = String(await R.compile(preps.map(p => `/str/${p.file}.java`).join("\n")));
+      const nl = res.indexOf("\n"), rc = +res.slice(0, nl), msgs = res.slice(nl + 1);
+      if (rc !== 0) return { stage: "compile", text: msgs.replace(/\/str\//g, "").replace(/^Note: .*\n?/mg, "").trim() || "The code did not compile." };
       const main = (preps.find(p => p.main) || {}).main;
       if (!main) return { stage: "nomain", text: "Compiled with no errors.\nThere is no main method, so there is nothing to run. Add a main method (or a test class that has one) to see output." };
       onStatus("Running…");
       put("/str/jtstdin.txt", stdin && !stdin.endsWith("\n") ? stdin + "\n" : stdin);
       for (const [f, c] of Object.entries(files)) put("/str/jtin_" + f, c);
-      consoleEl.textContent = "";
-      const slow = setTimeout(() => onStatus("Still running… If it never finishes, the program may be stuck in an infinite loop. Reload the page to stop it."), 10000);
-      await cheerpjRunMain("JTRunner", jar() + ":" + DIR, main, "/str/jtstdin.txt", String(Object.keys(files).length), ...Object.keys(files), ...outFiles);
+      const slow = setTimeout(() => onStatus("Still running… If it never finishes, the program may be stuck in an infinite loop. Reload the page to stop it (your code is saved)."), 10000);
+      let out = String(await R.run(main, "/str/jtstdin.txt", Object.keys(files).join("\n"), outFiles.join("\n"))).replace(/\r/g, "");
       clearTimeout(slow);
-      let out = text();
-      if (out.length > 20000) out = out.slice(0, 20000) + "\n… (output cut off after 20,000 characters)";
       if (/NoSuchElementException/.test(out)) out += "\n\nNote: the program tried to read more input than the Keyboard input box contains. Add the missing values and run again.";
       const got = {};
       for (const f of outFiles) { try { const b = await cjFileBlob(DIR + f); got[f] = b ? await b.text() : null; } catch (_) { got[f] = null; } }
       return { stage: "run", text: out, files: got };
     });
     busy = job.catch(() => {});
-    return job.catch(e => ({ stage: "error", text: e.message || String(e) }));
+    return job.catch(e => ({ stage: "error", text: /memory/i.test(e.message || "") ? "The browser ran out of memory for Java. Reload the page to continue (your code is saved)." : (e.message || String(e)) }));
   }
   function show(r) {
     const head = { compile: "Compiler errors", run: "Output", nomain: "Compiled", error: "Could not run" }[r.stage];
@@ -9133,7 +9099,8 @@ function startLabExam(id, mins){
       <h3>${esc(q.title)}</h3><div class="prompt">${q.prompt}</div>
       <label class="f" for="le-${P.id}-${q.n}">Your code<textarea id="le-${P.id}-${q.n}" class="answer code-in" rows="16" spellcheck="false" data-key="${key}">${esc(progress.drafts[key]??q.starter)}</textarea></label>
       <div class="runslot" data-runq="${q.n}"></div><div class="fb"></div><div class="model"></div></div>`; }).join("")}</div>`;
-  P.qs.forEach(q=>{ const card=main.querySelector(`[data-q="${q.n}"]`), ta=card.querySelector("textarea.code-in"); JR.panel(card.querySelector(".runslot"),{getSources:()=>[ta.value, q.support||""], stdin:q.stdin||""}); });
+  P.qs.forEach(q=>{ const card=main.querySelector(`[data-q="${q.n}"]`), ta=card.querySelector("textarea.code-in"); const first=P.qs[0]; JR.panel(card.querySelector(".runslot"),{getSources:()=>[ta.value, q.support&&q!==first?main.querySelector(`[data-q="${first.n}"] textarea.code-in`).value:""], stdin:q.stdin||"",
+    note:q.support&&q!==first?`Runs this answer together with your Question ${first.n} class.`:""}); });
   main.querySelectorAll("textarea.code-in").forEach(ta=>{
     ta.addEventListener("keydown",e=>{ if(e.key==="Tab"&&!e.shiftKey){ e.preventDefault(); ta.setRangeText("    ",ta.selectionStart,ta.selectionEnd,"end"); } });
     ta.addEventListener("input",()=>{ progress.drafts[ta.dataset.key]=ta.value; store.set(progress); });
