@@ -257,6 +257,11 @@ h4.sm{margin:0 0 8px;font-size:.75em;letter-spacing:.06em;text-transform:upperca
 .plain .counter{display:block}
 details summary{cursor:pointer;font-weight:600;margin:6px 0}
 
+.start{display:flex;flex-direction:column;gap:1px;padding:9px 12px;border-radius:10px;text-decoration:none;color:var(--ink);background:var(--run-soft);border:1px solid var(--run)}
+.start b{font-size:.9em}.start span{font-size:.8em;color:var(--muted)}
+.start:hover{box-shadow:inset 3px 0 0 var(--run)}
+.start.on{background:var(--run);border-color:var(--run);color:#fff}.start.on span{color:#fff}
+.mjframe{display:block;width:100%;min-height:640px;border:0;background:transparent}
 .courses{display:flex;flex-direction:column;gap:6px}
 .courses a{display:flex;flex-direction:column;gap:1px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;text-decoration:none;color:var(--ink);background:var(--bg)}
 .courses a b{font-family:var(--mono);font-size:.85em}
@@ -315,6 +320,7 @@ details summary{cursor:pointer;font-weight:600;margin:6px 0}
 <div class="app">
   <aside class="rail">
     <div class="brand"><b>Java Tutor</b><span>Ajman University<br>Information Technology Department</span></div>
+    <a class="start" id="startLink" href="#meet-java"><b>Step 0 · Start here</b><span>Meet Java: an animated introduction</span></a>
     <div class="courses" id="courseSwitch" role="group" aria-label="Course"></div>
     <nav class="nav" id="nav" aria-label="Units"></nav>
     <div class="rail-foot">
@@ -9304,11 +9310,15 @@ function unitStatus(u){
 }
 function refreshNav(){
   const h=(location.hash||"#home").slice(1), C=COURSES[currentCourse];
-  document.getElementById("courseSwitch").innerHTML=Object.entries(COURSES).map(([id,c])=>`<a href="#${c.home}" class="${id===currentCourse?"on":""}" ${id===currentCourse?'aria-current="true"':""}><b>${c.code}</b><span>${c.name}</span></a>`).join("");
+  const onMJ=!!document.getElementById("mjframe");
+  document.getElementById("startLink").classList.toggle("on",onMJ);
+  document.getElementById("courseSwitch").innerHTML=Object.entries(COURSES).map(([id,c])=>{ const on=!onMJ&&id===currentCourse; return `<a href="#${c.home}" class="${on?"on":""}" ${on?'aria-current="true"':""}><b>${c.code}</b><span>${c.name}</span></a>`;}).join("");
   document.getElementById("nav").innerHTML=`<a href="#${C.home}" class="${h===C.home?"on":""}"><span>Overview</span><span></span></a>`+
     courseUnits().map(u=>`<a href="#${u.id}" class="${h===u.id?"on":""}"><span>${u.title}</span><span class="dot ${unitStatus(u)}"></span></a>`).join("")+
     `<div class="navlabel">Study tools</div>`+
     [["playground","Java playground"],["mistakes","Common mistakes"],["labs","Lab walkthroughs"],["labexam","Lab exam practice"],["exam","Mock exam"]].map(([id,name])=>{ const hh=toolHash(id); return `<a href="#${hh}" class="${h===hh?"on":""}"><span>${name}</span><span></span></a>`; }).join("");
+  document.querySelector(".rail-foot").style.display=onMJ?"none":"";
+  if(onMJ){ document.getElementById("nav").innerHTML=`<div class="navlabel">Choose a course above when you finish</div>`; return; }
   const solved=courseUnits().reduce((n,u)=>n+unitSolved(u),0), tot=courseTotal(currentCourse);
   document.getElementById("progText").textContent=`${C.code}: ${solved} of ${tot} practice items solved`;
   document.getElementById("progBar").style.width=(100*solved/tot)+"%";
@@ -9548,9 +9558,30 @@ function unit(u, tab){
   if(tab==="Practice"){ practice(pane,u); }
   main.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()=>{ unit(u,b.dataset.tab); window.scrollTo(0,0); }));
 }
+function meetJavaPage(){
+  main.innerHTML=`<div class="head"><div><span class="clo">Step 0 · Before INT100 and INT201</span><h1 style="margin-top:6px">Meet Java</h1>
+  <p class="sub">A 13-chapter animated introduction to Java as a programming language: its history, where it is used, how a program is compiled and run, the JDK, JRE and JVM, types, objects, memory and errors. It ends with a short quiz. Press Play, or step through the chapters at your own pace.</p></div></div>
+  <iframe class="mjframe" id="mjframe" src="meet-java.html" title="Meet Java animated lesson"></iframe>
+  <div class="grid2" style="margin-top:20px">
+    <a class="card ucard" href="#int100"><span class="wk">Next step</span><h3>INT100 Introductory Programming</h3><p class="muted">Start here if you are new to programming: variables, input and output, selection, loops, methods and arrays.</p></a>
+    <a class="card ucard" href="#home"><span class="wk">Next step</span><h3>INT201 Object Oriented Programming</h3><p class="muted">Continue here after INT100: classes and objects, inheritance and polymorphism, recursion, composition and exceptions.</p></a>
+  </div>`;
+  const f=document.getElementById("mjframe");
+  f.addEventListener("load",()=>{ try{
+    const d=f.contentDocument, th=document.documentElement.dataset.theme; if(th) d.documentElement.dataset.theme=th;
+    const fit=()=>{ f.style.height=d.documentElement.scrollHeight+"px"; };
+    fit(); new ResizeObserver(fit).observe(d.body);
+  }catch(_){ f.style.height="1100px"; } });
+}
 function route(){
   let h=(location.hash||"").slice(1);
-  if(!h){ let last="int201"; try{ last=localStorage.getItem("jlcourse")||"int201"; }catch(_){} h=COURSES[last]?COURSES[last].home:"home"; }
+  let stored=null; try{ stored=localStorage.getItem("jlcourse"); }catch(_){}
+  if(!h) h=stored&&COURSES[stored]?COURSES[stored].home:"meet-java";
+  if(h==="meet-java"){
+    currentCourse=stored&&COURSES[stored]?stored:"int100";
+    main.onclick=null; if(labExamState&&labExamState.timer) clearInterval(labExamState.timer);
+    meetJavaPage(); refreshNav(); window.scrollTo(0,0); return;
+  }
   const u=ALL_UNITS.find(x=>x.id===h);
   let page=h, course="int201";
   if(u) course=u.course;
